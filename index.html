@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>3D 手势粒子 (手机版)</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            /* 防止手机端下拉刷新干扰 */
+            overscroll-behavior: none;
+        }
+
+        /* 视频必须存在但不可见 */
+        #input-video {
+            position: absolute;
+            top: 0; left: 0;
+            width: 1px; height: 1px;
+            opacity: 0;
+            z-index: -1;
+            /* 关键：防止手机自动全屏 */
+            pointer-events: none;
+        }
+
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: absolute;
+            top: 0; left: 0;
+            z-index: 1;
+        }
+
+        /* 手机端 UI 适配：移到底部 */
+        #ui-panel {
+            position: absolute;
+            bottom: 20px; /* 放在底部 */
+            left: 50%;
+            transform: translateX(-50%);
+            width: 85%; /* 宽度适配手机 */
+            max-width: 400px;
+            padding: 15px;
+            background: rgba(20, 20, 30, 0.6); /* 更透明一点 */
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border-radius: 20px;
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            color: white;
+            z-index: 10;
+            transition: all 0.3s ease;
+        }
+
+        /* 收起面板的样式 */
+        #ui-panel.minimized {
+            bottom: -150px; /* 藏起来 */
+        }
+
+        .panel-header {
+            font-size: 16px;
+            font-weight: 600;
+            margin-bottom: 10px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        /* 切换按钮 */
+        .toggle-btn {
+            background: none;
+            border: 1px solid rgba(255,255,255,0.3);
+            color: white;
+            border-radius: 12px;
+            padding: 4px 10px;
+            font-size: 12px;
+        }
+
+        .controls-row {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+
+        .control-item {
+            flex: 1;
+        }
+
+        select, input[type="color"] {
+            width: 100%;
+            background: rgba(0, 0, 0, 0.4);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: white;
+            padding: 8px;
+            border-radius: 10px;
+            outline: none;
+            font-size: 14px;
+            height: 40px; /* 更大的触摸区域 */
+        }
+
+        input[type="color"] {
+            padding: 2px;
+        }
+
+        #status-indicator {
+            background: rgba(255, 255, 255, 0.08);
+            padding: 8px;
+            border-radius: 10px;
+            font-size: 13px;
+            text-align: center;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+        }
+
+        .status-dot {
+            width: 8px; height: 8px;
+            border-radius: 50%;
+            background: #fbbf24;
+            display: inline-block;
+        }
+        .active .status-dot { background: #4ade80; box-shadow: 0 0 8px #4ade80; }
+
+        /* 加载层 */
+        #loader {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: #000;
+            z-index: 100;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            transition: opacity 0.5s;
+            text-align: center;
+            padding: 20px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loader">
+        <div style="font-size: 40px; margin-bottom: 20px;">📷</div>
+        <h3>正在启动前置摄像头</h3>
+        <p style="font-size: 12px; color: #888; margin-top: 10px; max-width: 80%;">
+            请允许摄像头权限<br>保持手部在屏幕可见范围内
+        </p>
+    </div>
+
+    <video id="input-video" playsinline webkit-playsinline></video>
+
+    <div id="canvas-container"></div>
+
+    <div id="ui-panel">
+        <div class="panel-header">
+            <span>✨ 粒子控制</span>
+            <button class="toggle-btn" id="toggle-ui">收起</button>
+        </div>
+
+        <div class="controls-row">
+            <div class="control-item">
+                <select id="shape-selector">
+                    <option value="snowflake">❄️ 雪花</option>
+                    <option value="petal">🌸 花瓣</option>
+                    <option value="circle">✨ 光点</option>
+                </select>
+            </div>
+            <div class="control-item" style="flex: 0 0 50px;">
+                <input type="color" id="color-picker" value="#88ccff">
+            </div>
+        </div>
+
+        <div id="status-indicator">
+            <span class="status-dot"></span>
+            <span id="hand-status">等待手势...</span>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <script>
+        // --- 1. 针对手机的全局配置 ---
+        // 降低粒子数量以节省电量和防止过热
+        const particleCount = 1800; 
+        let scene, camera, renderer, particles, material;
+        let handOpenness = 0;
+        const textures = {};
+
+        const videoElement = document.getElementById('input-video');
+        const shapeSelector = document.getElementById('shape-selector');
+        const colorPicker = document.getElementById('color-picker');
+        const handStatusText = document.getElementById('hand-status');
+        const statusIndicator = document.getElementById('status-indicator');
+        const loader = document.getElementById('loader');
+
+        // --- 2. 纹理生成 (保持不变) ---
+        function createTextures() {
+            // 圆形
+            const c1 = document.createElement('canvas'); c1.width=32; c1.height=32;
+            const ctx1 = c1.getContext('2d');
+            const g1 = ctx1.createRadialGradient(16,16,0,16,16,16);
+            g1.addColorStop(0,'rgba(255,255,255,1)'); g1.addColorStop(1,'rgba(255,255,255,0)');
+            ctx1.fillStyle=g1; ctx1.fillRect(0,0,32,32);
+            textures.circle = new THREE.CanvasTexture(c1);
+
+            // 雪花
+            const c2 = document.createElement('canvas'); c2.width=64; c2.height=64;
+            const ctx2 = c2.getContext('2d');
+            ctx2.strokeStyle='#fff'; ctx2.lineWidth=2; ctx2.translate(32,32);
+            for(let i=0;i<6;i++){
+                ctx2.moveTo(0,0); ctx2.lineTo(0,-28);
+                ctx2.moveTo(0,-15); ctx2.lineTo(-8,-20); ctx2.moveTo(0,-15); ctx2.lineTo(8,-20);
+                ctx2.rotate(Math.PI/3);
+            }
+            ctx2.stroke();
+            textures.snowflake = new THREE.CanvasTexture(c2);
+
+            // 花瓣
+            const c3 = document.createElement('canvas'); c3.width=64; c3.height=64;
+            const ctx3 = c3.getContext('2d');
+            ctx3.fillStyle='#fff'; ctx3.beginPath();
+            ctx3.ellipse(32,32,10,25,Math.PI/4,0,2*Math.PI); ctx3.fill();
+            textures.petal = new THREE.CanvasTexture(c3);
+        }
+
+        // --- 3. Three.js 初始化 (性能优化) ---
+        function initThree() {
+            createTextures();
+            scene = new THREE.Scene();
+            
+            // 调整相机距离，适应竖屏
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+            // 手机竖屏时拉远一点相机，否则粒子太贴脸
+            camera.position.z = window.innerWidth < window.innerHeight ? 70 : 50;
+
+            renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true }); // 关闭抗锯齿以提高手机帧率
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            // 限制像素比，防止高分屏手机发热
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5)); 
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            const geometry = new THREE.BufferGeometry();
+            const positions = [];
+            const velocities = [];
+
+            for (let i = 0; i < particleCount; i++) {
+                const r = 40 * Math.cbrt(Math.random());
+                const theta = Math.random() * 2 * Math.PI;
+                const phi = Math.acos(2 * Math.random() - 1);
+                positions.push(
+                    r * Math.sin(phi) * Math.cos(theta),
+                    r * Math.sin(phi) * Math.sin(theta),
+                    r * Math.cos(phi)
+                );
+                velocities.push((Math.random()-0.5)*0.1, (Math.random()-0.5)*0.1, (Math.random()-0.5)*0.1);
+            }
+
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geometry.setAttribute('velocity', new THREE.Float32BufferAttribute(velocities, 3));
+
+            material = new THREE.PointsMaterial({
+                color: new THREE.Color(colorPicker.value),
+                size: 2.0, // 手机屏幕小，粒子稍大一点
+                map: textures[shapeSelector.value],
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                transparent: true,
+                opacity: 0.8
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+
+            window.addEventListener('resize', onWindowResize, false);
+            animate();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const positions = particles.geometry.attributes.position.array;
+            const vels = particles.geometry.attributes.velocity.array;
+            
+            // 扩散逻辑
+            const spreadFactor = handOpenness > 0.5 ? (handOpenness - 0.5) * 0.8 : (handOpenness - 0.5) * 0.3;
+            
+            particles.rotation.y += 0.003;
+            
+            for(let i=0; i<particleCount; i++) {
+                let idx = i*3;
+                
+                // 基础移动
+                positions[idx] += vels[idx];
+                positions[idx+1] += vels[idx+1];
+                positions[idx+2] += vels[idx+2];
+
+                // 手势控制
+                const d = Math.sqrt(positions[idx]**2 + positions[idx+1]**2 + positions[idx+2]**2);
+                if(d > 0.1) {
+                    positions[idx] += (positions[idx]/d) * spreadFactor;
+                    positions[idx+1] += (positions[idx+1]/d) * spreadFactor;
+                    positions[idx+2] += (positions[idx+2]/d) * spreadFactor;
+                }
+
+                // 边界重置
+                const limit = 60 * (1 + handOpenness);
+                if(d > limit) {
+                    positions[idx] *= 0.1; positions[idx+1] *= 0.1; positions[idx+2] *= 0.1;
+                }
+            }
+            particles.geometry.attributes.position.needsUpdate = true;
+            
+            const targetSize = 2.0 + handOpenness * 3.0;
+            material.size += (targetSize - material.size) * 0.1;
+
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            // 旋转屏幕时调整相机距离
+            camera.position.z = window.innerWidth < window.innerHeight ? 70 : 50;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- 4. 摄像头与 AI 逻辑 (手机核心适配) ---
+        function onResults(results) {
+            loader.style.opacity = '0';
+            setTimeout(() => loader.style.display = 'none', 500);
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // 手指距离计算
+                const wrist = landmarks[0];
+                const indexTip = landmarks[8];
+                const dist = Math.sqrt((indexTip.x - wrist.x)**2 + (indexTip.y - wrist.y)**2);
+                
+                // 调整灵敏度，手机摄像头可能距离脸更近或更远
+                const minC = 0.2; const maxO = 0.55;
+                let raw = (dist - minC) / (maxO - minC);
+                handOpenness += (Math.max(0, Math.min(1, raw)) - handOpenness) * 0.2;
+
+                statusIndicator.classList.add('active');
+                handStatusText.innerText = handOpenness > 0.6 ? "扩散中 (张开)" : (handOpenness < 0.3 ? "收缩中 (握拳)" : "手势控制中");
+            } else {
+                statusIndicator.classList.remove('active');
+                handStatusText.innerText = "未检测到手 (请举手)";
+                handOpenness += (0.2 - handOpenness) * 0.05;
+            }
+        }
+
+        function initMediaPipe() {
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            
+            // 手机优化：降低模型复杂度以提高 FPS
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 0, // 0 = Lite (最快), 1 = Full
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            hands.onResults(onResults);
+
+            const cameraUtils = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                },
+                // 手机常用分辨率比例，不需要太高
+                width: 480,
+                height: 640, 
+                facingMode: 'user' // 关键：强制使用前置摄像头
+            });
+            
+            cameraUtils.start().catch(err => {
+                alert("无法启动摄像头。请检查权限，并确保在 HTTPS 环境运行。");
+            });
+        }
+
+        // --- 5. UI 交互 ---
+        shapeSelector.addEventListener('change', (e) => {
+            material.map = textures[e.target.value]; material.needsUpdate = true;
+        });
+        colorPicker.addEventListener('input', (e) => {
+            material.color.set(e.target.value);
+        });
+        
+        // 手机面板折叠逻辑
+        const uiPanel = document.getElementById('ui-panel');
+        const toggleBtn = document.getElementById('toggle-ui');
+        toggleBtn.addEventListener('click', () => {
+            uiPanel.classList.toggle('minimized');
+            toggleBtn.innerText = uiPanel.classList.contains('minimized') ? "设置" : "收起";
+        });
+
+        initThree();
+        initMediaPipe();
+
+    </script>
+</body>
+</html>
